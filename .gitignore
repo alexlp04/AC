@@ -1,0 +1,39 @@
+# --- R: Archivos de historial y sesión ---
+.Rhistory
+.RData
+.Ruserdata
+
+# --- RStudio: Archivos de configuración y entorno ---
+.Rproj.user/
+*.Rproj
+# Si quieres que otros vean tu configuración del proyecto, NO ignores el .Rproj
+# Pero generalmente se recomienda ignorar .Rproj.user/
+
+# --- Paquetes y dependencias ---
+# Ignora la biblioteca local de paquetes para que cada uno instale los suyos
+.libPaths()
+libs/
+src/*.o
+src/*.so
+src/*.dll
+
+# --- Documentación y Outputs temporales ---
+*.utf8.md
+*.knit.md
+.Rmanifest
+# Si usas RMarkdown/Quarto para generar PDFs o HTMLs
+*.pdf
+
+# --- Datos (Opcional pero recomendado para repos limpios) ---
+# Ignora archivos de datos pesados para no saturar el repositorio
+*.csv
+*.rds
+*.RData
+*.xlsx
+
+# --- Archivos del Sistema y Temporales ---
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.bak
+*.tmp

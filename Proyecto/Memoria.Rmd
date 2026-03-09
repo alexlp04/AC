@@ -1,0 +1,974 @@
+---
+title: "Memoria Práctica 1 AC"
+author: |
+  Grupo: Tasadores de Casas  
+  Alumno 1: Jorge Serrano Rueda  
+  Alumno 2: Alejandro López López  
+  Alumno 3: Sebas romero Díaz 
+date: "2024-12-05"
+output:
+  html_document:
+    toc: true       
+    toc_depth: 3   
+    toc_float: true 
+encoding: UTF-8
+---
+
+
+# Introducción
+<div style="text-align: justify;">
+Este documento detalla paso a paso cómo se ha realizado el análisis monovariable y multivariable, así como los procesos de preprocesamiento para cada uno de los modelos que hemos creado. Además, se aborda la búsqueda de hiperparámetros para cada modelo y la decisión sobre cuál es el mejor.
+# Librerias
+
+```{r  warning = FALSE, message=FALSE}
+library(VIM)
+library(caret)
+library(randomForest)
+library(ggplot2)
+library(gridExtra)
+library(GGally)
+library(vcd)
+library(e1071)
+```
+
+# Carga y Análisis de la Base de Datos
+En este paso, cargamos los datos desde un archivo ubicado en la ruta 'credit+approval/crx.data' y con las imágenes de los modelos para no tener que ejecutar todos los scripts.
+```{r  message = FALSE}
+ruta <- file.path(getwd(), "credit+approval", "crx.data")
+
+
+if (!file.exists(ruta)) {
+  stop("El archivo no se encuentra en la ruta especificada.")
+}
+credit <- read.table(ruta, header = FALSE, sep = ',')
+
+load("ModeloRF.RData")
+load("ModeloRFnotPrepoc.RData" )
+load("ModeloNaiveBayes.RData")
+load("ModeloADA.RData" )
+load("ModeloNNET.RData")
+head(credit)
+str(credit)
+```
+## Transformación
+Para facilitar el análisis, se ha buscado información sobre los nombres de las columnas de este dataset. Las variables cuyos nombres no nos cuadraban no las hemos utilizado, ya que no se tratarán de forma diferente las variables con nombre de las sin nombre; solo se hace por tener una mayor claridad en el código.
+```{r}
+credit[credit == "?"] <- NA
+names(credit)[names(credit) == "V1"] <- "Sexo"
+names(credit)[names(credit) == "V2"] <- "Edad"
+names(credit)[names(credit) == "V3"] <- "Deuda"
+names(credit)[names(credit) == "V8"] <- "AnosTrabajando"
+names(credit)[names(credit) == "V10"] <- "Trabajando"
+names(credit)[names(credit) == "V15"] <- "Ingresos"
+names(credit)[names(credit) == "V16"] <- "Concesion"
+```
+
+Por intuición, se puede imaginar el tipo de cada uno de los datos. Las variables con números consecutivos las hemos transformado a numérico, y las que solo tienen x número de niveles a factores. Además, a las que son factores y hemos encontrado el nombre, les hemos cambiado los niveles para que sea más cómoda la visualización.
+```{r}
+num_cols <- c("Edad", "Deuda", "AnosTrabajando", "V11", "V14", "Ingresos")
+for (col in num_cols) {
+  credit[[col]] <- as.double(credit[[col]])
+}
+cat_cols <- c("Sexo", "V4", "V5", "V6", "V7", "V9", "Trabajando", "V12", "V13", "Concesion")
+for (col in cat_cols) {
+  credit[[col]] <- as.factor(credit[[col]])
+}
+levels(credit$Concesion) <- c("denegado", "concedido")
+levels(credit$Sexo) <- c("M", "H")
+levels(credit$Trabajando) <- c("Sí", "No")
+head(credit)
+```
+
+# Análisis
+
+## Análisis Monovariable de variables numéricas
+
+En los histogramas de abajo se puede ver la distribución que tienen las variables numéricas con su media y mediana. Se puede observar que todas las variables numéricas tienen un sesgo positivo notorio, a excepción de la Edad y V14, que presentan una asimetría considerablemente menor. Una forma de verificar que tienen un sesgo positivo es también observar que la mediana es menor que la media.
+```{r}
+par(mfrow = c(2, 2)) 
+num_cols_reduced <- c("Edad", "AnosTrabajando", "Ingresos")
+for (col in num_cols_reduced) {
+  hist(credit[[col]], breaks = 30, col = "lightblue", 
+       main = paste("Histograma de", col), xlab = col, prob = TRUE)
+  abline(v = mean(credit[[col]], na.rm = TRUE), col = "purple", lwd = 2, lty = 2)
+  abline(v = median(credit[[col]], na.rm = TRUE), col = "green", lwd = 2, lty = 2)
+}
+```
+
+En los gráficos de violín, se observa que las tres variables presentan outliers destacados, especialmente en los extremos superiores.
+
+Para la Edad, aunque la distribución general es simétrica, hay algunos valores atípicos en edades más avanzadas que se alejan significativamente del rango principal. Estos valores no afectan de manera drástica la forma global de la distribución, pero muestran individuos con edades considerablemente mayores que la mayoría.
+
+En el caso de los Años Trabajando, los outliers son más pronunciados y se concentran en valores muy altos, representando a personas con una experiencia laboral notablemente superior al resto de la población.
+
+Para los Ingresos, los valores atípicos son aún más llamativos, con algunos ingresos extremadamente altos que se alejan del rango intercuartil y crean una cola muy alargada en la distribución.
+```{r}
+plots_V <- list()
+for (col in num_cols_reduced) {
+  clean_data <- na.omit(credit[[col]])
+  p <- ggplot(data.frame(clean_data), aes(x = "", y = clean_data)) +
+    geom_violin(fill = "lightblue") +
+    geom_boxplot(width = 0.2, fill = "lightgreen", outlier.color = "red") +
+    labs(title = paste("Violin Plot con Boxplot de", col), x = "", y = "Valores") +
+    theme_minimal()
+  plots_V[[col]] <- p
+}
+grid.arrange(grobs = plots_V, ncol = 2)
+```
+
+Los QQ-Plots ayudan a analizar cómo se ajustan las variables a una distribución normal.
+
+Para la Edad, los puntos siguen de cerca la línea de referencia, lo que indica que esta variable tiene un comportamiento cercano a la normalidad, con desviaciones menores en los valores extremos. Esto demuestra que la distribución es más equilibrada en comparación con las otras variables.
+
+En el caso de los Años Trabajando y los Ingresos, las desviaciones respecto a la línea de referencia son mucho más pronunciadas. Los Años Trabajando muestran una mayor dispersión en los valores altos, reflejando un sesgo positivo claro.
+
+Por su parte, los Ingresos presentan una desviación marcada en los valores más altos, confirmando la influencia de valores atípicos significativos y una fuerte asimetría positiva.
+
+```{r}
+plots_QQ <- list()
+for (col in num_cols_reduced) {
+  clean_data <- na.omit(credit[[col]])
+  p <- ggplot(data.frame(x = clean_data), aes(sample = x)) +
+    stat_qq() +
+    stat_qq_line(col = "red") +
+    ggtitle(paste("QQ-Plot de", col)) +
+    theme_minimal()
+  plots_QQ[[col]] <- p
+}
+
+grid.arrange(grobs = plots_QQ, ncol = 2)
+```
+
+## Análisis Monovariable de variables categóricas
+
+V4: Tiene tres niveles: l, u y y, con una distribución que muestra una mayor concentración en el nivel u, seguido por l y una menor representación de y. Este patrón sugiere que el nivel u domina la variable, mientras que los otros dos niveles son menos frecuentes. Tiene un parecido muy razonable con V5, pareciéndose u a g, l a gg y y a p.
+
+V6: Esta variable tiene muchos niveles distintos (ac, c, cc, d, e, f, etc.), lo que la hace una candidata interesante para el análisis. Su distribución parece estar concentrada en algunos valores específicos, pero tiene suficiente variabilidad como para explorar patrones complejos.
+
+V9: Con solo dos categorías (f, t), su variabilidad es mínima y su información puede ser redundante respecto a otras variables con más niveles. Si no está claramente relacionada con la variable objetivo, podría ser candidata para descartar.
+
+Concesión: Es importante mencionar que esta variable objetivo se encuentra en un rango 55-45, por lo que no haría falta transformarla, ya que no está desbalanceada.
+```{r}
+plots_bar <- list()
+cal_cols_reduced = c("V4", "V6", "V9", "Concesion")
+for (factor in cal_cols_reduced) {
+  p <- ggplot(credit, aes(x = !!sym(factor))) +  
+    geom_bar(fill = "steelblue", color = "black") +
+    theme_minimal() +
+    labs(title = paste("Distribución de", factor))
+  
+  plots_bar[[factor]] <- p
+}
+grid.arrange(grobs = plots_bar, ncol = 2)
+```
+
+## Análisis Multivariable de variables numéricas
+
+Para empezar con el análisis, lo que he hecho son histogramas para ver si hay alguna clara diferencia en la que se pueda separar alguna variable entre concedidos y denegados. Pero, como se puede observar, no se puede sacar ninguna conclusión con V4, ya que los valores están muy bien repartidos. Sin embargo, en AñosTrabajando e Ingresos se puede ver una tendencia a que siempre sean concedidos los outliers por encima del tercer cuartil. En el centro se puede ver que, aunque predomine concedido, también hay tuplas con denegado, mientras que en la parte izquierda se reparten equitativamente.
+
+```{r}
+plots_AM <- list()
+for (col in num_cols_reduced) {
+  clean_data <- na.omit(data.frame(x = credit[[col]], Concesion = credit$Concesion))  
+    p <- ggplot(clean_data, aes(x = x, fill = Concesion)) +
+    geom_histogram(aes(y = after_stat(density)), bins = 30, color = "grey", alpha = 0.3, position = "identity") +
+    labs(title = paste("Histogram of", col, "by Concesion"), x = col, y = "Density") +
+    theme_minimal()
+  plots_AM[[col]] <- p
+}
+grid.arrange(grobs = plots_AM, ncol = 2)
+```
+
+También hemos mirado si existe algún tipo de correlación entre las variables numéricas, con lo que hemos hecho un heatmap. Sin embargo, a simple vista no se puede decir nada concluyente. En futuros apartados utilizaremos esta matriz para ver si se puede eliminar alguna variable numérica o no.
+
+```{r}
+cor_matrix <- cor(credit[, sapply(credit, is.numeric)], use = "complete.obs")
+heatmap(cor_matrix, main = "Heatmap de Correlaciones")
+```
+
+## Análisis Multivariable de variables categóricas
+V4: Viendo cómo se reparten entre los niveles las tuplas con concedido y con denegado, cada vez es más evidente que es igual que V5, lo cual se corroborará con la matriz de asociación en apartados futuros.
+
+V6: Se observan diferencias entre "concedido" y "denegado" en algunas categorías específicas. Esta variable presenta un mayor número de categorías únicas. Algunas, como "f", parecen estar asociadas mayormente con "denegado", mientras que otras, como "x", tienen mayor frecuencia en "concedido". Sin embargo, debido a la dispersión entre las categorías, puede ser necesario simplificarla o agrupar algunas de estas categorías para que sea más manejable y efectiva en un modelo.
+
+V9: La distribución entre las categorías "f" y "t" muestra una relación clara con la concesión. La categoría "f" está predominantemente asociada con "denegado", mientras que "t" tiene una mayor proporción en "concedido". Esto puede llegar a ser muy relevante a la hora de hacer predicciones en el modelo.
+```{r}
+plots_AMC <- list()
+cal_cols_reduced = c("V4", "V5", "V6", "V9")
+for (col in cal_cols_reduced) {
+  clean_data <- na.omit(data.frame(x = credit[[col]], Concesion = credit$Concesion)) 
+  p <- ggplot(clean_data, aes(x = x, fill = Concesion)) +
+    geom_bar(position = "dodge", color = "grey", alpha = 0.7) +  
+    labs(title = paste("Bar Plot of", col, "by Concesion"), x = col, y = "Count") +
+    theme_minimal()
+  plots_AMC[[col]] <- p
+}
+grid.arrange(grobs = plots_AMC, ncol = 2)
+```
+
+Por otro lado, al igual que con las variables numéricas, hemos hecho una matriz de asociación, con la que también hemos realizado un heatmap. A diferencia del apartado anterior, de aquí sí que se puede concluir que V4 y V5 son iguales, aunque por precaución nos esperaremos a que la función findCorrelation diga si sí o si no.
+
+```{r}
+assoc_matrix <- matrix(NA, ncol = length(cat_cols), nrow = length(cat_cols),
+                       dimnames = list(cat_cols, cat_cols))
+
+for (i in 1:length(cat_cols)) {
+  for (j in i:length(cat_cols)) {
+    if (i == j) {
+      assoc_matrix[i, j] <- 1 
+    } else {
+      table_ij <- table(credit[[cat_cols[i]]], credit[[cat_cols[j]]])
+      assoc_matrix[i, j] <- assocstats(table_ij)$cramer
+      assoc_matrix[j, i] <- assoc_matrix[i, j] 
+    }
+  }
+}
+
+print(round(assoc_matrix, 2))
+
+heatmap(assoc_matrix, main = "Matriz de Asociación (Cramer's V)",
+        col = colorRampPalette(c("white", "blue"))(100), scale = "none")
+```
+
+# Separación entre datos de entrenamiento y de validación
+Se han separado los datos en datos de entrenamiento y datos de validación según los criterios escritos en el PDF de la práctica, por recomendación del profesor.
+```{r}
+credit.trainIdx <- readRDS("credit.trainIdx.rds")
+credit.Datos.Train <- credit[credit.trainIdx, ]
+credit.Datos.Test <- credit[-credit.trainIdx, ]
+```
+
+# Preprocesado común a todos los modelos
+## Tratamiento de nulos
+Para tratar los nulos, se han eliminado las tuplas de datos con 2 o más NA, ya que tantos datos faltantes lo único que hacen es perjudicar la muestra. Con las tuplas con solo un dato faltante (Sexo, Edad y V14), se han sustituido en las numéricas por la mediana, ya que, al estar sesgadas, la mediana es más representativa. Con la categórica, se ha utilizado la función KNN de la librería VIM para buscar los 5 vecinos más cercanos. En los datos de validación no hay NA's.
+```{r warning=FALSE} 
+na_count_rows <- rowSums(is.na(credit.Datos.Train))
+rows_with_multiple_na <- which(na_count_rows > 1)
+credit.Datos.Train <- credit.Datos.Train[-rows_with_multiple_na, ]
+
+mediana_Edad <- median(credit.Datos.Train$Edad, na.rm = TRUE)
+credit.Datos.Train$Edad[is.na(credit.Datos.Train$Edad)] <- mediana_Edad
+medianaV14 <- median(credit.Datos.Train$V14, na.rm = TRUE)
+credit.Datos.Train$V14[is.na(credit.Datos.Train$V14)] <- medianaV14
+
+credit.Datos.Train$Sexo <- kNN(credit.Datos.Train)$Sexo
+credit.Datos.Train<- kNN(credit.Datos.Train, variable = "Sexo", k = 5)
+credit.Datos.Train$Sexo_imp <- NULL
+```
+
+## Eliminación de variables correladas o con poca varianza    
+Al analizar los predictores del conjunto de datos, se identificaron algunos que no aportan información adicional y, por lo tanto, podrían eliminarse. Un ejemplo claro son las variables categóricas V4 y V5, que muestran una asociación perfecta al examinar la matriz de asociación. Esto indica que ambas contienen exactamente la misma información. Adicionalmente, al comparar sus histogramas en relación con la variable objetivo Concesión, se observa que las distribuciones son idénticas. Por este motivo, cualquiera de las dos puede ser eliminada sin que esto afecte al modelo, ya que su información está completamente redundada.
+
+También se buscó eliminar las variables con poca varianza, pero no había ninguna.
+```{r}
+low_variance <- nearZeroVar(credit.Datos.Train)
+print(low_variance)
+
+findCorrelation(cor_matrix, cutoff = 0.9)
+high_cor_cat <- findCorrelation(assoc_matrix, cutoff = 0.9)
+high_cor_names <- colnames(assoc_matrix)[high_cor_cat]
+
+credit.Datos.Test <- credit.Datos.Test[, !(names(credit.Datos.Test) %in% high_cor_names)]
+credit.Datos.Train <- credit.Datos.Train[, !(names(credit.Datos.Train) %in% high_cor_names)]
+print(high_cor_names)
+```
+
+# Creación de dummy variables
+
+## AdaBag, Random Forest y Redes Neuronales
+La transformación de variables categóricas con más de dos niveles en dummy variables es una estrategia efectiva cuando se utiliza un modelo como Random Forest, ya que permite que el modelo trate cada categoría de manera independiente y sin asumir un orden o relación implícita entre los niveles. Esta transformación se ha realizado sobre las variables categóricas con más de 2 niveles, ya que, al tener solo dos niveles, es lo mismo tener (1,0) que (M,H), por ejemplo. Se crean las mismas dummy variables para AdaBag y redes neuronales.
+```{r}
+credit.Datos.Train.rf <- credit.Datos.Train
+credit.Datos.Test.rf <- credit.Datos.Test
+
+excluir_rf <- c("Concesion", "Sexo", "V9", "Trabajando", "V12") 
+
+factores_incluidos.rf <- setdiff(names(credit.Datos.Train.rf)[sapply(credit.Datos.Train.rf, is.factor)], excluir_rf)
+
+dummy_model <- dummyVars(paste("~", paste(factores_incluidos.rf, collapse = " + ")), 
+                         data = credit.Datos.Train.rf, 
+                         fullRank = TRUE)
+
+dummy_data_train_rf <- predict(dummy_model_rf, newdata = credit.Datos.Train.rf)
+dummy_data_test_rf <- predict(dummy_model_rf, newdata = credit.Datos.Test.rf)
+
+dummy_data_train_rf <- data.frame(dummy_data_train_rf)
+dummy_data_test_rf <- data.frame(dummy_data_test_rf)
+
+columnas_no_transformadas_rf <- setdiff(names(credit.Datos.Train.rf), factores_incluidos.rf)
+
+credit.Datos.Train.rf <- cbind(credit.Datos.Train.rf[, columnas_no_transformadas_rf], dummy_data_train_rf)
+credit.Datos.Test.rf <- cbind(credit.Datos.Test.rf[, columnas_no_transformadas_rf], dummy_data_test_rf)
+
+columnas_no_transformadas_rf <- setdiff(names(credit.Datos.Test.rf), factores_incluidos.rf)
+
+credit.Datos.Train.rf <- cbind(credit.Datos.Train.rf[, columnas_no_transformadas_rf], dummy_data_train_rf)
+credit.Datos.Test.rf <- cbind(credit.Datos.Test.rf[, columnas_no_transformadas_rf], dummy_data_test_rf)
+```
+
+# Normalización de las variables numéricas
+Todas las variables presentan un sesgo positivo en sus distribuciones, lo que las convierte en buenas candidatas para normalización. La normalización es especialmente relevante para modelos como redes neuronales (nnet) y Naive Bayes, que son sensibles a las escalas de las variables. Al aplicar normalización, se notó que las variables Edad y V14 mostraron cambios más evidentes visualmente, mientras que otras no parecieron ser alteradas de manera significativa. Sin embargo, al evaluar el impacto en los modelos, la normalización permitió mejorar la accuracy, lo que justifica su aplicación. Para redes neuronales, se intentó el escalado y la normalización logarítmica y de raíz cuadrada, y todo ello redujo el rendimiento del modelo.
+
+## Naive Bayes
+En el caso de Naive Bayes, se comprobó que el escalado al rango [0, 1] empeoraba significativamente los resultados, por lo que únicamente se ha aplicado la normalización.
+```{r eval = FALSE, warning=FALSE}
+credit.Datos.TrainNB.Norm <- credit.Datos.TrainNB
+num__colsNB <- names(credit)[sapply(credit, is.numeric)]  
+for (var in num__colsNB) {
+  print(paste("Sesgo de", var, ":", skewness(credit.Datos.TrainNB[[var]])))  
+  credit.Datos.TrainNB.Norm[[var]] <- sqrt(credit.Datos.TrainNB[[var]])
+}
+credit.Datos.TestNB.Norm <- credit.Datos.TestNB
+for (var in num__colsNB) {
+  print(paste("Sesgo de", var, ":", skewness(credit.Datos.TestNB[[var]]))) 
+  credit.Datos.TestNB.Norm[[var]] <- sqrt(credit.Datos.TestNB[[var]])
+}
+
+for (col in num__colsNB) {
+  hist(credit.Datos.TrainNB.Norm[[col]], breaks = 30, col = "lightblue", 
+       main = paste("Histograma de", col),  xlab = col, prob = TRUE)
+  abline(v = mean(credit.Datos.TrainNB.Norm[[col]], na.rm = TRUE), col = "blue", lwd = 2, lty = 2)  
+  abline(v = median(credit.Datos.TrainNB.Norm[[col]], na.rm = TRUE), col = "green", lwd = 2, lty = 2) 
+}
+for (var in num__colsNB) {
+  print(paste("Sesgo de", var, ":", skewness(credit.Datos.TrainNB.Norm[[var]])))  
+}
+
+credit.Datos.TrainNB <- credit.Datos.TrainNB.Norm
+credit.Datos.TestNB <- credit.Datos.TestNB.Norm
+```
+
+# Binning
+
+## Random Forest
+Se exploró la posibilidad de transformar ciertos atributos en nuevas variables que capturen patrones relevantes. En los histogramas superpuestos de las variables V8, V11 y V15 en relación con la variable objetivo Concesión, se identificaron tres niveles significativos: un nivel bajo, en el que los valores se distribuyen equitativamente entre Concedido y Denegado; un nivel medio, donde predominan los valores Concedido; y un nivel alto, asociado exclusivamente con Concedido. Esta observación sugiere que sería útil agrupar los valores de estas variables en categorías como "Bajo", "Medio" y "Alto" basándose en umbrales determinados. Esta transformación ayuda mucho al modelo Random Forest, aumentando la accuracy de 89 a 90.
+```{r}
+credit.Datos.Train.rf$AnosTrabajando_bin <- cut(credit.Datos.Train.rf$AnosTrabajando, breaks = c(-Inf, 5, 14, Inf), labels = c("Bajo", "Medio", "Alto"))
+credit.Datos.Train.rf$V11_bin <- cut(credit.Datos.Train.rf$V11, breaks = c(-Inf, 1, 12, Inf), labels = c("Bajo", "Medio", "Alto"))
+credit.Datos.Train.rf$Ingresos_bin <- cut(credit.Datos.Train.rf$Ingresos, breaks = c(-Inf, 100, 1000, Inf), labels = c("Bajo", "Medio", "Alto"))
+
+credit.Datos.Train.rf$AnosTrabajando_bin <- cut(credit.Datos.Train.rf$AnosTrabajando, breaks = c(-Inf, 1, 14, Inf), labels = c("Bajo", "Medio", "Alto"))
+credit.Datos.Train.rf$V11_bin <- cut(credit.Datos.Train.rf$V11, breaks = c(-Inf, 1, 12, Inf), labels = c("Bajo", "Medio", "Alto"))
+credit.Datos.Train.rf$Ingresos_bin <- cut(credit.Datos.Train.rf$Ingresos, breaks = c(-Inf, 100, 1000, Inf), labels = c("Bajo", "Medio", "Alto"))
+```
+
+# Busqueda de hiperparametros
+
+## Naive Bayes
+Solo cuenta con 3 hiperparámetros:
+
+  -**laplace**: aplica el Suavizado de Laplace a las probabilidades, significando el valor 0 que no se aplica, 
+    mientras que un valor mayor indica la agresividad del suavizado.
+    
+  -**usekernel**: estima la distribución de los datos numéricos. Naive Bayes asume por defecto 
+    que los datos siguen una distribución normal, por lo que un valor FALSE mantendría esta asunción,
+    mientras que TRUE aplica estimadores de densidad kernel para evaluar su posible distribución real.
+    
+  -**adjust**: ajusta el ancho del kernel en la estimación de densidad. Un valor de 1 no supondría variación,
+    mientras que valores mayores o menores variarían el tamaño del kernel respectivamente.
+    
+Para la búsqueda únicamente se ha mantenido fijo el valor de adjust, ya que cuando se prueba con múltiples valores,
+se empeora el resultado. 
+```{r eval = FALSE}
+tune_gridNB <- expand.grid(
+  laplace = c(0, 0.5, 1),    # Valores para laplace
+  usekernel = c(TRUE, FALSE), # Usar kernel o no
+  adjust = 1               # Ajuste fijo
+)
+
+model_naiveBayes <- train(concesion ~ ., 
+                          data = credit.Datos.TrainNB, 
+                          method = "naive_bayes", 
+                          trControl = trainControl(method = "boot", number = 1000, 
+                                                   returnResamp = "all", classProbs = TRUE, verboseIter = TRUE, 
+                                                   summaryFunction = twoClassSummary),
+                          tuneGrid = tune_gridNB
+)
+```
+Tras el entrenamiento, se tiene que la mejor combinación de parámetros es: laplace = 0, usekernel = TRUE, adjust = 1 
+
+## AdaBag
+Para el modelo AdaBag, caret dispone de 2 hiperparámetros:
+
+  -**mfinal**. Este hiperparámetro determina cuántos clasificadores base (o árboles) se crearán en el modelo. Valores     más altos generalmente mejoran la precisión hasta un punto, pero también aumentan el riesgo de sobreajuste y el       costo computacional.
+  
+  -**maxdepth**, el cual limita la profundidad de los árboles individuales creados. Profundidades más altas permiten      árboles de mayor complejidad.
+
+### Busqueda I
+Para encontrar los mejores hiperparámetros, primero hicimos un bucle más general buscando métodos de cross-validation, comenzando con 10 árboles hasta llegar a los 500, con una profundidad máxima de 8.
+```{r eval = FALSE}
+set.seed(1234)
+credit.Var.Salida.Usada <- "Concesion"
+credit.Vars.Entrada.Usadas.Ada <- setdiff(names(credit.Datos.Train_Ada), credit.Var.Salida.Usada)
+
+grid_ada <- expand.grid(
+  mfinal = seq(10, 500, 10), 
+  maxdepth = c(1, 3, 4, 5, 6, 7,8) 
+)
+
+crossval_methods <- c("cv", "repeatedcv", "LGOCV", "boot", "boot632")
+results_ada <- list()
+
+for (method in crossval_methods) {
+  cat("Evaluando método de validación cruzada:", method, "\n")
+  
+  if (method == "repeatedcv") {
+    tr_ctrl <- trainControl(method = method, number = 5, repeats = 3, verboseIter = TRUE)
+  } else if (method == "LGOCV") {
+    tr_ctrl <- trainControl(method = method, p = 0.75, number = 5, verboseIter = TRUE)
+  } else {
+    tr_ctrl <- trainControl(method = method, number = 5, verboseIter = TRUE)
+  }
+  
+  model <- train(
+    x = credit.Datos.Train_Ada[, credit.Vars.Entrada.Usadas.Ada],
+    y = credit.Datos.Train_Ada[, credit.Var.Salida.Usada],
+    method = "AdaBag",
+    tuneGrid = grid_ada,
+    trControl = tr_ctrl
+  )
+  
+  results_ada[[method]] <- model
+  print(model)
+}
+```
+
+Esta primera búsqueda de hiperparámetros nos da una idea general de qué método de cross-validation usar para buscar la mejor sinergia. Si nos fijamos en el mejor resultado, el método de cross-validation utilizado es bootstrapping.
+
+
+### Busqueda II
+Una vez establecido el método de cross-validation para entrenar el modelo, pasamos a optimizar los hiperparámetros de manera más granular. En este caso, evaluamos desde 5 hasta 500 árboles, aumentando su número en incrementos de 5. Además, repetimos el entrenamiento con diferentes profundidades del árbol, probando alturas de 1, 3, 5, 6 y 7.
+```{r eval = FALSE}
+set.seed(1234)
+credit.Var.Salida.Usada <- "Concesion"
+credit.Vars.Entrada.Usadas.Ada <- setdiff(names(credit.Datos.Train_Ada), credit.Var.Salida.Usada)
+
+tuneGrid_ada <- expand.grid(
+  mfinal = seq(5, 500, 5),  
+  maxdepth = c(1,3,4,5,6,7 ) 
+)
+model_ada <- train(
+  x = credit.Datos.Train_Ada[ , credit.Vars.Entrada.Usadas.Ada],  
+  y = credit.Datos.Train_Ada[ , credit.Var.Salida.Usada],    
+  method = "AdaBag",
+  tuneGrid = tuneGrid_ada,          
+  trControl = trainControl(method = "cv", number = 5, verboseIter = TRUE), 
+)
+```
+
+## Random Forest
+Los hiperparametros que caret proporciona con el metodo ranger son min.node.size, splitrule y mtry. 
+
+  -**min.node.size**: Número mínimo de observaciones permitidas en un nodo terminal.
+  
+  -**splitrule**: Criterio para seleccionar la división de nodos.
+  
+  -**mtry**: Número de variables consideradas para dividir en cada nodo.
+  
+También hemos probado con algunos de los parametros ocultos de caret como num.trees, sample.fraction y max.depth.
+
+  -**num.trees**: Número total de árboles en el bosque aleatorio.
+  
+  -**simple.fraction**: Proporción de muestras seleccionadas para cada árbol.
+  
+  -**max.depth**: Profundidad máxima permitida para los árboles.
+  
+He escogido estos valores porque, en pruebas anteriores con métodos de cross-validation, siempre salían parámetros alrededor de estos. Entonces, para conseguir una búsqueda más profunda, decidí hacer un bucle exhaustivo. Los valores de splitrule, max.depth y sample.fraction no se ven variados porque, mientras probaba con cross-validation, siempre salían los mismos valores (los que se ven en el código).
+
+Sobre los valores mtry y min.node.size, los valores son más bajos porque mtry no puede ser mayor que el número de variables y min.node.size, si aumenta demasiado, provoca overfitting. En cuanto a num.trees, el rango es más pequeño porque, a partir de 1000 árboles, la mejora era muy pequeña o nula en comparación con el aumento del tiempo de cómputo.
+
+Sobre el cambio en el peso de las variables, es porque, cuando ejecutaba los predicts en la matriz de confusión, me salían siempre muchos más falsos positivos que falsos negativos. Por lo que, probando distintos balances, llegué a esta solución, que me dio el número óptimo.
+
+Se va a utilizar la misma búsqueda de hiperparámetros para ambos preprocesados de Random Forest. La única diferencia sería que mtry sería 14 en vez de 38.
+```{r eval = FALSE}
+credit.Var.Salida.Usada.rf <- "Concesion"
+credit.Vars.Entrada.Usadas.rf <- setdiff(names(credit.Datos.Train.rf), credit.Var.Salida.Usada.rf)
+
+best_accuracy_rf <- 0
+best_mtry_rf <- 0
+best_min_node_size_rf <- 0
+best_num_trees_rf <- 0
+
+mtrys <- 1:38
+min.node.sizes <- 1:30
+num.treess <- seq(500,1000,100)
+
+for (num.trees in num.treess){
+  for (mtry in mtrys){
+    for (min.node.size in min.node.sizes){
+      set.seed(1234)
+      weights_rf <- ifelse(credit.Datos.Train.rf$Concesion == "concedido", 1.3, 3.2)
+      tune_grid_rf <- expand.grid(
+        mtry = mtry,          
+        splitrule = "gini",     
+        min.node.size = min.node.size 
+      )
+      mode_rf <- train(
+        x = credit.Datos.Train.rf[credit.Vars.Entrada.Usadas.rf],
+        y = credit.Datos.Train.rf[,credit.Var.Salida.Usada.rf], 
+        method = "ranger",
+        tuneGrid = tune_grid_rf, 
+        trControl = trainControl(method = "none"),  
+        weights = weights_rf,  
+        num.trees = num.trees,   
+        sample.fraction = 1
+      )
+      print(mode_rf)
+      preds_rf <- predict(mode_rf, newdata = credit.Datos.Test.rf[credit.Vars.Entrada.Usadas.rf])
+      preds_rf.ord <- factor(preds_rf, levels = c("concedido", "denegado"))
+      performance_rf <- postResample(preds_rf.ord, credit.Datos.Test.rf[[credit.Var.Salida.Usada.rf]])
+      confusion_matrix_rf <- confusionMatrix(preds_rf.ord, credit.Datos.Test.rf[[credit.Var.Salida.Usada.rf]], positive = "concedido")
+      if (confusion_matrix$overall["Accuracy"] > best_accuracy_rf){
+        best_accuracy_rf <- confusion_matrix$overall["Accuracy"]
+        best_mtry_rf <- mtry
+        best_min_node_size_rf <- min.node.size
+        best_num_trees_rf <- num.trees
+      }
+    }
+  }
+}
+```
+Tras llegar a la conclusión de cuáles eran los mejores hiperparámetros, como había mucha distancia entre cada uno de los valores de num.trees, decidí hacer una búsqueda un poco más fina, aunque llegué a la misma conclusión.
+```{r eval = FALSE}
+num.treess <- seq(400,600,1)
+for (num.trees in num.treess){
+  set.seed(1234)
+  weights_rf <- ifelse(credit.Datos.Train.rf$Concesion == "concedido", 1.3, 3.2)
+  tune_grid_rf <- expand.grid(
+    mtry = 5,          
+    splitrule = "gini",     
+    min.node.size = 2 
+  )
+  model_rf <- train(
+    x = credit.Datos.Train.rf[credit.Vars.Entrada.Usadas.rf],
+    y = credit.Datos.Train.rf[,credit.Var.Salida.Usada.rf], 
+    method = "ranger",
+    tuneGrid = tune_grid_rf, 
+    trControl = trainControl(method = "none"),  
+    weights = weights_rf,  
+    num.trees = num.trees,   
+    sample.fraction = 1
+  )
+  print(model_rf)
+  preds_rf <- predict(model_rf, newdata = credit.Datos.Test.rf[credit.Vars.Entrada.Usadas.rf])
+  print(model_rf)
+  preds_rf.ord <- factor(preds_rf, levels = c("concedido", "denegado"))
+  print(model_rf)
+  performance_rf <- postResample(preds_rf.ord, credit.Datos.Test.rf[[credit.Var.Salida.Usada.rf]])
+  print(model_rf)
+  confusion_matrix_rf <- confusionMatrix(preds_rf.ord, credit.Datos.Test.rf[[credit.Var.Salida.Usada.rf]], positive = "concedido")
+  if (confusion_matrix_rf$overall["Accuracy"] > best_accuracy_rf){
+    best_accuracy_rf <- confusion_matrix_rf$overall["Accuracy"]
+    best_num_trees_rf <- num.trees
+  }
+}
+```
+### Resultado preprocesado 1
+```{r}
+cat("Mejor precisión:", best_accuracy_rf, "\nMejor mtry:", best_mtry_rf, "\nMejor min.node.size:", best_min_node_size_rf, "\nMejor numero de arboles:", best_num_trees_rf, "\n")
+```
+### Resultado preprocesado 2
+Como preprocesado, este modelo solo tiene el tratamiento de nulos y la eliminación de variables correladas.
+```{r}
+cat("Mejor precisión:", best_accuracy_rf_notPreproc, "\nMejor mtry:", best_mtry_rf_notPreproc, "\nMejor min.node.size:", best_min_node_size_rf_notPreproc, "\nMejor numero de arboles:", best_num_trees_rf_notPreproc, "\n")
+```
+
+## Redes Neuronales
+Los hiperparametros para nnet son size y decay.
+
+  -**size**: Ajusta el número de neuronas en la capa oculta.
+  -**decay**: Controla la regularización L2 para prevenir el sobreajuste.
+
+De estos hiperparámetros, se han elegido los siguientes valores a buscar porque se probó desde 0.0001 hasta 0.005, al mismo tiempo que se probaba de 0.01 a 1, y los mejores valores fueron los del último bucle. Para size, se escogieron estos valores porque, a partir de 25, la mejora no era lo suficientemente notoria para justificar el aumento en el tiempo de cómputo.
+
+Sobre los hiperparámetros ocultos, hemos utilizado maxit, linout y trace.
+
+  -**maxit**: Define el número máximo de iteraciones para el entrenamiento.
+  -**linout**: Produce probabilidades en lugar de valores continuos.
+  -**trace**: Facilita el monitoreo del proceso de entrenamiento.
+  
+Los demás hiperparámetros ocultos, como softmax, skip o entropy, son irrelevantes aquí porque están orientados a problemas específicos (multiclase, sin capa oculta, u otros).
+```{r eval= FALSE}
+credit.Var.Salida.Usada.nnet <- "Concesion"
+credit.Vars.Entrada.Usadas.nnet <- setdiff(names(credit.Datos.Train_nnet), credit.Var.Salida.Usada.nnet)
+
+best_accuracy_nnet <- 0
+best_size_nnet <- 0
+best_decay_nnet <- 0
+
+sizes <- seq(1, 25, 1)  
+decays <- seq(0.01, 1, 0.005)  
+
+for (size in sizes) {
+  for (decay in decays) {
+    set.seed(1234)
+    tune_grid_nnet <- expand.grid(
+      size = size,
+      decay = decay
+    )
+    model_nnet <- train(
+      x = credit.Datos.Train_nnet[credit.Vars.Entrada.Usadas.nnet],
+      y = credit.Datos.Train_nnet[[credit.Var.Salida.Usada.nnet]],
+      method = "nnet",
+      tuneGrid = tune_grid_nnet,
+      trControl = trainControl(method = "none", verboseIter = TRUE),   
+      
+      maxit = 500,                
+      trace = FALSE,              
+      linout = FALSE              
+    )
+    
+    preds_nnet <- predict(model_nnet, newdata = credit.Datos.Test_nnet[credit.Vars.Entrada.Usadas.nnet])
+    preds_nnet.ord <- factor(preds_nnet, levels = c("concedido", "denegado"))
+    confusion_matrix_nnet <- confusionMatrix(preds_nnet.ord,                 ... =               credit.Datos.Test_nnet[[credit.Var.Salida.Usada.nnet]], positive = "concedido")
+    
+    
+    if (confusion_matrix_nnet$overall["Accuracy"] > best_accuracy_nnet) {
+      best_accuracy_nnet <- confusion_matrix_nnet$overall["Accuracy"]
+      best_size_nnet <- size
+      best_decay_nnet <- decay
+    }
+  }
+}
+
+```
+```{r }
+cat("Mejor precisión:", best_accuracy_nnet, "\nMejor tamaño de capa oculta (size):", best_size_nnet, "\nMejor decay (regularización L2):", best_decay_nnet, "\n")
+```
+# Entrenamiento final
+
+## Naive Bayes
+Con los hiperparámetros elegidos (laplace = 0, usekernel = TRUE, adjust = 1), ejecutamos la versión final del modelo:
+```{r eval = FALSE}
+set.seed(1234)
+
+final_tune_gridNB <- expand.grid(
+    laplace = 0,
+    usekernel =TRUE,
+    adjust = 1
+)
+
+final_model_naiveBayes <- train(concesion ~ ., 
+                          data = credit.Datos.TrainNB, 
+                          method = "naive_bayes", 
+                          trControl = trainControl(method = "boot", number = 1000, 
+                                                   returnResamp = "all", classProbs = TRUE, verboseIter = TRUE, 
+                                                   summaryFunction = twoClassSummary),
+                          tuneGrid = final_tune_gridNB
+)
+
+predsNB_final <- predict(final_model_naiveBayes, newdata = credit.Datos.TestNB)
+print(predsNB_final)
+
+confusionMatrix(predsNB_final, credit.Datos.TestNB$concesion, positive = "concedido")
+
+postResample(predsNB_final, credit.Datos.TestNB$concesion)
+```
+El modelo nos da una Accuracy de 85.3% y un Kappa de 70.4%, que nos indican que como primer modelo, tiene un buen desempeño.
+
+## AdaBag
+Una vez elegidos los mejores hiperparámetros, en nuestro caso un valor de 20 árboles con nivel 3 de profundidad, entrenamos el modelo final sin utilizar el método de cross-validation y usando todo el conjunto de entrenamiento.
+```{r eval = FALSE}
+set.seed(1234)
+final_ada <- train(
+  x = credit.Datos.Train_Ada[ , credit.Vars.Entrada.Usadas.Ada],  
+  y = credit.Datos.Train_Ada[ , credit.Var.Salida.Usada],    
+  method = "AdaBag",
+  tuneGrid = expand.grid(mfinal = 20, maxdepth = 3),          
+  trControl = trainControl(method = "none"),
+)
+preds_ada <- predict(final_ada, newdata = credit.Datos.Test_Ada[credit.Vars.Entrada.Usadas.Ada])
+preds_ada.ord <-factor(preds_ada, c("concedido", "denegado"))
+preds_ada.Probs <-predict(final_ada, newdata = credit.Datos.Test_Ada[credit.Vars.Entrada.Usadas.Ada], type = "prob")
+postResample(preds_ada, credit.Datos.Test_Ada[[credit.Var.Salida.Usada]])
+```
+```{r}
+print(confusionMatrix(preds_ada, credit.Datos.Test_Ada[[credit.Var.Salida.Usada]], positive = "concedido"))
+```
+
+## Random Forest Preprocesado 1
+Tras los valores conseguidos en el apartado anterior, se entrena el modelo final con todos los datos y se hace la predicción con los datos de validación. Como los mejores hiperparámetros se guardan en variables, se pueden ver los resultados en el apartado anterior.
+```{r eval = FALSE}
+set.seed(1234) 
+weights_rf <- ifelse(credit.Datos.Train.rf$Concesion == "concedido", 1.3, 3.2)
+final_model_rf <- train(
+  x = credit.Datos.Train.rf[credit.Vars.Entrada.Usadas.rf],
+  y = credit.Datos.Train.rf[,credit.Var.Salida.Usada.rf], 
+  method = "ranger",
+  tuneGrid = expand.grid(mtry = best_mtry_rf, splitrule = "gini", min.node.size = best_min_node_size_rf ),
+  trControl = trainControl( method = "none"  ),
+  weights = weights_rf,  
+  num.trees = best_num_trees_rf,   
+  sample.fraction = 1
+)
+preds_rf <- predict(final_model_rf, newdata = credit.Datos.Test.rf[credit.Vars.Entrada.Usadas.rf])
+preds_rf.ord <- factor(preds_rf, levels = c("concedido", "denegado"))
+postResample(preds_rf.ord, credit.Datos.Test.rf[[credit.Var.Salida.Usada.rf]])
+confusion_matrix_rf <- confusionMatrix(preds_rf.ord, credit.Datos.Test.rf[[credit.Var.Salida.Usada.rf]], positive = "concedido")
+```
+```{r}
+print(confusion_matrix_rf)
+```
+## Ranfom Forest Preprocesado 2
+```{r eval = FALSE}
+set.seed(1234) 
+weights_rf_notPreproc <- ifelse(credit.Datos.Train.rf.notPreproc$Concesion == "concedido", 1.3, 3.2)
+
+tune_grid_rf_notPreproc <- 
+)
+
+final_model_rf_notPreproc <- train(
+  x = credit.Datos.Train.rf.notPreproc[credit.Vars.Entrada.Usadas.rf.notPreproc],
+  y = credit.Datos.Train.rf.notPreproc[,credit.Vars.Entrada.Usadas.rf.notPreproc], 
+  method = "ranger",
+  tuneGrid = expand.grid( mtry = best_mtry_rf_notPreproc,splitrule = "gini",min.node.size = best_min_node_size_rf_notPreprocc),
+  trControl = trainControl( method = "none"  ),
+  weights = weights_rf_notPreproc,  
+  num.trees = best_num_trees_rf_notPreproc,   
+  sample.fraction = 1
+)
+preds_rf <- predict(final_model_rf_notPreproc, newdata = credit.Datos.Test.rf[credit.Vars.Entrada.Usadas.rf.notPreproc])
+preds_rf.ord <- factor(preds_rf, levels = c("concedido", "denegado"))
+performance_rf <- postResample(preds_rf.ord, credit.Datos.Test.rf[[credit.Vars.Entrada.Usadas.rf.notPreproc]])
+confusion_matrix_rf <- confusionMatrix(preds_rf.ord, credit.Datos.Test.rf[[credit.Vars.Entrada.Usadas.rf.notPreproc]], positive = "concedido")
+```
+```{r}
+print(confusion_matrix_rf_notPreproc)
+```
+Como se puede observar, la diferencia entre el Random Forest con y sin preprocesado no es excesivamente notoria, pero puede ser la diferencia entre un modelo bueno y uno muy bueno. Si en vez de ejecutar tanto el binning como las dummy variables solo se ejecutaba una, la precisión también bajaba.
+
+## Redes Neuronales
+```{r eval = FALSE}
+set.seed(1234)
+tune_grid_nnet <- expand.grid(
+  size = best_size_nnet,
+  decay = best_decay_nnet
+)
+
+final_model_nnet <- train(
+  x = credit.Datos.Train_nnet[credit.Vars.Entrada.Usadas.nnet],
+  y = credit.Datos.Train_nnet[[credit.Var.Salida.Usada.nnet]],
+  method = "nnet",
+  tuneGrid = tune_grid_nnet,
+  trControl = trainControl(method = "none", verboseIter = TRUE),  
+  maxit = 500,               
+  trace = FALSE,              
+  linout = FALSE              
+)
+
+```
+# Cálculo de intervalo de confianza
+Para el intervalo de confianza, hemos utilizado la medida ROC, ya que hemos empleado el método de bootstrapping de trainControl. La curva ROC es mejor que el accuracy porque evalúa el equilibrio entre la sensibilidad (detección de positivos) y la especificidad (evitar falsos positivos) en todos los umbrales, proporcionando una visión más completa del rendimiento del modelo. Además, es independiente de la distribución de clases, mientras que el accuracy puede ser engañoso en conjuntos de datos desbalanceados. Finalmente, permite ajustar umbrales según las necesidades específicas del problema, algo que el accuracy no considera. Este apartado será únicamente demostrativo; se llegarán a las conclusiones en el siguiente apartado.
+
+## Naive Bayes
+```{r eval = FALSE}
+set.seed(1234)
+
+final_tune_gridNB <- expand.grid(
+    laplace = 0,
+    usekernel =TRUE,
+    adjust = 1
+)
+
+final_model_naiveBayes <- train(concesion ~ ., 
+                          data = credit.Datos.TrainNB, 
+                          method = "naive_bayes",
+                          metric = "ROC",
+                          trControl = trainControl(method = "boot", number = 1000, 
+                                                   returnResamp = "all", classProbs = TRUE, verboseIter = TRUE, 
+                                                   summaryFunction = twoClassSummary),
+                          tuneGrid = final_tune_gridNB
+)
+
+roc_scores_nb <- final_model_naiveBayes$resample$ROC
+
+CI_lower_roc_nb <- quantile(roc_scores_nb, 0.025)
+CI_upper_roc_nb <- quantile(roc_scores_nb, 0.975)
+
+d2NB <- histogram(~ ROC, data = final_model_naiveBayes$resample,
+                                 main = "Histograma de la ROC",
+                                 xlab = "Valor ROC",
+                                 ylab = "Frecuencia",
+                                 col = "lightblue", 
+                                 border = "black")
+```
+
+```{r}
+cat("Intervalo de confianza de la ROC (95%): [", CI_upper_roc_nb, ", ", CI_lower_roc_nb, "]\n")
+print(d2NB)
+```
+
+## AdaBag
+```{r eval = FALSE}
+set.seed(1234)
+final_model_ada <- train(
+  x = credit.Datos.Train_Ada[credit.Vars.Entrada.Usadas.Ada],
+  y = credit.Datos.Train_Ada[,credit.Var.Salida.Usada], 
+  method = "AdaBag",
+  tuneGrid = expand.grid(mfinal = 20, maxdepth = 3),  
+  trControl = trainControl(
+    method = "boot",              
+    number = 100,                
+    returnResamp = "all",         
+    classProbs = TRUE,            
+    summaryFunction = twoClassSummary  
+  ),
+)
+print(final_model_ada)
+roc_scores <- final_model_ada$resample$ROC
+
+
+CI_lower_roc_ada <- quantile(roc_scores, 0.025)
+CI_upper_roc_ada <- quantile(roc_scores, 0.975)
+
+
+d2_ada <- histogram(~ ROC, data = final_model_ada$resample,
+                main = "Histograma de la ROC",
+                xlab = "Valor ROC",
+                ylab = "Frecuencia",
+                col = "lightblue", 
+                border = "black")
+
+```
+
+```{r}
+cat("Intervalo de confianza de la ROC (95%): [", CI_lower_roc_ada, ", ", CI_upper_roc_ada, "]\n")
+print(d2_ada)
+```
+
+## Random Forest Preprocesado 1
+
+```{r eval = FALSE}
+final_model_rf_CI <- train(
+  x = credit.Datos.Train.rf[credit.Vars.Entrada.Usadas.rf],
+  y = credit.Datos.Train.rf[,credit.Var.Salida.Usada.rf], 
+  method = "ranger",
+  tuneGrid = tune_grid_rf, 
+  trControl = trainControl(
+    method = "boot",               
+    number = 1000,                  
+    returnResamp = "all",          
+    classProbs = TRUE,             
+    summaryFunction = twoClassSummary  
+  ),
+  weights = weights_rf,  # Pesos de clases
+  num.trees = best_num_trees_rf,   
+  sample.fraction = 1
+)
+roc_scores_rf <- final_model_rf_CI$resample$ROC
+CI_lower_roc_rf <- quantile(roc_scores_rf, 0.025)
+CI_upper_roc_rf <- quantile(roc_scores_rf, 0.975)
+
+```
+```{r}
+d2_rf <- histogram(~ ROC, data = final_model_rf_CI$resample,
+                main = "Histograma de la ROC",
+                xlab = "Valor ROC",
+                ylab = "Frecuencia",
+                col = "lightblue", 
+                border = "black")
+```
+
+
+```{r}
+cat("Intervalo de confianza de la ROC (95%): [", CI_upper_roc_rf, ", ", CI_lower_roc_rf, "]\n")
+print(d2_rf)
+```
+
+
+## Random Forest Preprocesado 2
+```{r eval = FALSE}
+final_model_rf_CI_notPreproc <- train(
+  x = credit.Datos.Train.rf.notPreproc[credit.Vars.Entrada.Usadas.rf.notPreproc],
+  y = credit.Datos.Train.rf.notPreproc[,credit.Var.Salida.Usada.rf.notPreproc], 
+  method = "ranger",
+  tuneGrid = tune_grid_rf_notPreproc, 
+  trControl = trainControl(
+    method = "boot",               
+    number = 1000,                 
+    returnResamp = "all",          
+    classProbs = TRUE,             
+    summaryFunction = twoClassSummary  
+  ),
+  weights = weights_rf_notPreproc, 
+  num.trees = best_num_trees_rf_notPreproc,   
+  sample.fraction = 1
+)
+
+roc_scores_rf_notPreproc <- final_model_rf_CI_notPreproc$resample$ROC
+
+CI_lower_roc_rf_notPreproc <- quantile(roc_scores_rf_notPreproc, 0.025)
+CI_upper_roc_rf_notPreproc <- quantile(roc_scores_rf_notPreproc, 0.975)
+
+
+
+d2_rf_notPreprocess <- histogram(~ ROC, data = final_model_rf_CI_notPreproc$resample,
+                   main = "Histograma de la ROC",
+                   xlab = "Valor ROC",
+                   ylab = "Frecuencia",
+                   col = "lightblue", 
+                   border = "black")
+```
+
+```{r}
+cat("Intervalo de confianza de la ROC (95%): [", CI_lower_roc_rf_notPreproc, ", ", CI_upper_roc_rf_notPreproc, "]\n")
+print(d2_rf_notPreprocess)
+```
+
+## Redes Neuronales
+
+```{r eval = FALSE}
+set.seed(1234)
+final_model_nnet_CI <- train(
+  x = credit.Datos.Train_nnet[credit.Vars.Entrada.Usadas.nnet],
+  y = credit.Datos.Train_nnet[,credit.Var.Salida.Usada.nnet], 
+  method = "nnet",
+  tuneGrid = tune_grid_nnet, 
+  trControl = trainControl(
+    method = "boot",               
+    number = 10,                
+    returnResamp = "all",        
+    classProbs = TRUE,           
+    summaryFunction = twoClassSummary 
+  ),
+  maxit = 500,                
+  trace = FALSE,              
+  linout = FALSE 
+)
+roc_scores_nnet <- final_model_nnet_CI$resample$ROC
+CI_lower_roc_nnet <- quantile(roc_scores_nnet, 0.025)
+CI_upper_roc_nnet <- quantile(roc_scores_nnet, 0.975)
+
+d2_nnet <- histogram(~ ROC, data = final_model_nnet_CI$resample,
+                main = "Histograma de la ROC",
+                xlab = "Valor ROC",
+                ylab = "Frecuencia",
+                col = "lightblue", 
+                border = "black")
+
+```
+
+```{r}
+cat("Intervalo de confianza de la ROC (95%): [", CI_lower_roc_nnet, ", ", CI_upper_roc_nnet, "]\n")
+print(d2_nnet) 
+```
+
+# Comparación y elección del mejor modelo
+Al comparar el Accuracy de las Redes Neuronales con los otros modelos, se observa que este modelo se destaca con un Accuracy de 91%, el más alto entre los evaluados. Este resultado coloca a las redes neuronales por encima de otros modelos como Random Forest, que tiene un Accuracy de 90%, y AdaBoost con un Accuracy de 89%. Estos modelos también tienen un rendimiento bastante sólido, pero las Redes Neuronales logran una ventaja adicional en precisión.
+
+En contraste, Naive Bayes tiene el Accuracy más bajo, con solo un 85%, lo que indica que, a pesar de tener un alto AUC, su capacidad para hacer predicciones correctas es inferior en comparación con otros modelos. Esto puede ser una indicación de que Naive Bayes es muy efectivo para distinguir entre clases, pero tiene un desempeño inferior al realizar predicciones correctas en la práctica.
+
+Otro modelo importante es Random Forest Preprocesado, que tiene un Accuracy de 90%. A pesar de su impresionante AUC de 0.93, su Accuracy es inferior al de las Redes Neuronales. Esto sugiere que, aunque tiene una mejor capacidad discriminatoria, el modelo puede estar más sesgado o sobreajustado, lo que afecta la cantidad de predicciones correctas en los datos de prueba.
+
+Comparado con estos otros modelos, las Redes Neuronales ofrecen un equilibrio destacado entre un AUC competitivo y el Accuracy más alto. Esto hace que las redes neuronales sean el modelo más robusto y confiable en términos de precisión general y capacidad de discriminación, lo cual es crucial para la clasificación binaria.
+
+### Conclusión:
+Aunque Random Forest Preprocesado tiene un muy buen AUC, las Redes Neuronales sobresalen por tener el Accuracy más alto. Esto las convierte en la opción más equilibrada, ya que no solo logran una alta tasa de predicciones correctas, sino que también mantienen una buena capacidad para distinguir entre clases. Por lo tanto, las Redes Neuronales serían la elección más adecuada si el objetivo es maximizar tanto la precisión de las predicciones como la capacidad de discriminación en un modelo de clasificación binaria.
+
+# Bibliografia 
+https://topepo.github.io/caret/
+https://www.researchgate.net/publication/321002603_Credit_Approval_Analysis_using_R
+https://rpubs.com/KSigcho/881276
+https://bhaskar-jr.github.io/Pages/ML%20Projects/Credit%20Screening/Credit%20Screening_01/
+https://en.wikipedia.org/wiki/AdaBoost
+</div>
